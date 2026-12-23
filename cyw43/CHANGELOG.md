@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- `Control::join` returns the new `JoinError::Timeout` if the chip never reports how the join ended, instead of waiting forever.
 - Receiving a control reply or event with no stack RX buffer available no longer logs a warning; only a dropped data frame does.
 - Resynchronize the Bluetooth RX ring on a corrupt record header instead of panicking or stalling.
 - `BtDriver::read` drops packets larger than the caller's buffer instead of panicking.

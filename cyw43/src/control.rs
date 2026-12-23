@@ -5,7 +5,7 @@ use core::sync::atomic::Ordering::Relaxed;
 
 use embassy_net_driver_channel as ch;
 use embassy_net_driver_channel::driver::HardwareAddress;
-use embassy_time::{Duration, Timer};
+use embassy_time::{Duration, Instant, Timer, with_deadline};
 
 use crate::consts::*;
 use crate::events::{Event, EventSubscriber, Events};
@@ -26,7 +26,14 @@ pub enum JoinError {
     JoinFailure(u8),
     /// Authentication failure for a secure network.
     AuthenticationFailure,
+    /// The chip never reported how the join ended.
+    Timeout,
 }
+
+/// How long to wait for the chip to report how a join ended. A join that works
+/// takes a few seconds; this is well past the chip's own scan and handshake
+/// timeouts.
+const JOIN_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Control driver.
 pub struct Control<'a> {
@@ -342,6 +349,9 @@ impl<'a> Control<'a> {
     }
 
     /// Join a network with the provided SSID using the specified options.
+    ///
+    /// Returns [`JoinError::Timeout`] if the chip accepts the request but never
+    /// reports an outcome.
     pub async fn join(&mut self, ssid: &str, options: JoinOptions<'_>) -> Result<(), JoinError> {
         validate_join_options(&options)?;
 
@@ -450,8 +460,14 @@ impl<'a> Control<'a> {
 
         // To complete the join on an open network, we wait for a SET_SSID event with status SUCCESS
         // For secured networks, we wait for a PSK_SUP event with status 6 "UNSOLICITED"
+        //
+        // Nothing guarantees that the chip sends either, so the wait is bounded. Only the
+        // wait: the ioctls above must run to completion.
+        let deadline = Instant::now() + JOIN_TIMEOUT;
         let result = loop {
-            let msg = subscriber.next_message_pure().await;
+            let Ok(msg) = with_deadline(deadline, subscriber.next_message_pure()).await else {
+                break Err(JoinError::Timeout);
+            };
 
             let status = EStatus::from(msg.header.status as u8);
             match (msg.header.event_type, status, secure_network) {
@@ -480,6 +496,7 @@ impl<'a> Control<'a> {
             Err(JoinError::JoinFailure(status)) => debug!("JOIN failed: status={}", status),
             Err(JoinError::NetworkNotFound) => debug!("JOIN failed: network not found"),
             Err(JoinError::AuthenticationFailure) => debug!("JOIN failed: authentication failure"),
+            Err(JoinError::Timeout) => debug!("JOIN failed: no outcome reported"),
         };
 
         result
